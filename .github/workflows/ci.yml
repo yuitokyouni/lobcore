@@ -47,6 +47,10 @@ jobs:
         timeout-minutes: 5
         run: ./build-rel/bench/lobcore_ensemble_bench --benchmark_min_time=1x
 
+      - name: Checkpoint bench smoke run
+        timeout-minutes: 5
+        run: ./build-rel/bench/lobcore_checkpoint_bench --benchmark_min_time=1x
+
   python:
     name: python bindings (OpenMP ${{ matrix.openmp }})
     runs-on: ubuntu-24.04

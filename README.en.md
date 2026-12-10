@@ -132,6 +132,17 @@ CPU threads. Enable `LOBCORE_ENABLE_OPENMP=ON` when building; see the
 acquire the shared GIL, so ordinary Python agent code remains serialized.
 Use `threads=1` as the serial reference. GPU offloading is not implemented.
 
+### Checkpoint and branch market worlds
+
+`Experiment.start()` creates an owned world; `run_until(t)` processes events strictly
+before t. Save the entire simulation with `checkpoint()`, restore independent worlds
+with `checkpoint.fork()`, and continue them with `run_branches(worlds, threads=4)`.
+Pending order deliveries can be removed individually by event sequence. Existing RNG
+state and Python agent state are preserved. This first version uses in-memory deep
+copies, including historical logs; raw `step_fn` callbacks are unsupported for snapshots.
+See [branching worlds](docs/branching-worlds.md) for examples, copy contracts, limitations,
+and the change to cumulative Kernel.run()/max_events continuation semantics.
+
 ## Building and testing C++
 
 ```sh

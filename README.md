@@ -132,6 +132,15 @@ C++のOpenMPで独立した取引所・実験をCPUスレッドに分配する
 Pythonエージェントの呼び出しはGILを取得するため、通常のPythonコードは直列です。
 `threads=1` で逐次実行との比較ができます。GPUオフロードは未実装です。
 
+### 共通の履歴から世界線を分岐
+
+`Experiment.start()` → `world.run_until(t)` → `world.checkpoint()` で市場全体を保存し、
+`checkpoint.fork()` で独立した世界線を復元できます。板・到着待ち注文・Python投資家・
+使いかけの乱数状態を引き継ぎ、`run_branches(worlds, threads=4)` で続きを実行します。
+特定の配達待ち注文一件を除く介入、再分岐、1000世界線の例と複製の契約は
+[世界線の保存と分岐](docs/branching-worlds.md)を参照してください。
+保存はメモリ上で行い、初版は各世界線へ状態と過去ログを深く複製します。
+
 ## C++ のビルドとテスト
 
 ```sh
