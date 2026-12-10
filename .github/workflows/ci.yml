@@ -41,9 +41,11 @@ jobs:
       - name: Build
         run: cmake --build build-rel
       - name: Bench smoke run
-        run: ./build-rel/bench/lobcore_bench --benchmark_min_time=0.01s
+        timeout-minutes: 5
+        run: ./build-rel/bench/lobcore_bench --benchmark_min_time=1x
       - name: Ensemble bench smoke run
-        run: ./build-rel/bench/lobcore_ensemble_bench --benchmark_min_time=0.01s
+        timeout-minutes: 5
+        run: ./build-rel/bench/lobcore_ensemble_bench --benchmark_min_time=1x
 
   python:
     name: python bindings (OpenMP ${{ matrix.openmp }})
