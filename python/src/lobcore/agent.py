@@ -144,7 +144,7 @@ class BatchAdapter:
         # 毎起床 _seq=0 にリセットされ order_id が衝突する。
         self._seq: dict[int, int] = {}
 
-    def bind_kernel(self, kernel: Kernel) -> None:
+    def bind_kernel(self, kernel: Kernel | None) -> None:
         self._kernel = kernel
 
     def _remaining_fns(self) -> list[Any] | None:

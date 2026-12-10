@@ -1,4 +1,4 @@
-"""Exercise the example CLI in fresh interpreters, including spawn workers."""
+"""Exercise the example CLI in fresh interpreters, including the OpenMP backend."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from lobcore import read_log_file
+from lobcore import openmp_enabled, read_log_file
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -18,6 +18,8 @@ RUNNER = EXAMPLES / "parallel_sweep.py"
 
 def run_sweep(tmp_path, jobs, *, workers=2, factory="sweep_model:make_experiment",
               output_name="results", extra_path=None):
+    if workers > 1 and not openmp_enabled():
+        pytest.skip("OpenMP build required")
     source = tmp_path / f"{output_name}.json"
     source.write_text(json.dumps(jobs), encoding="utf-8")
     output = tmp_path / output_name
@@ -61,12 +63,12 @@ def test_parallel_matches_serial_bytes_and_input_order(tmp_path, workers):
     assert (parallel_dir / summary[0]["log"]).read_bytes() == (parallel_dir / summary[3]["log"]).read_bytes()
 
 
-def test_factory_runs_inside_spawned_worker(tmp_path):
+def test_factory_runs_in_the_same_process(tmp_path):
     (tmp_path / "worker_model.py").write_text(
         "import multiprocessing\n"
         "from sweep_model import make_experiment as make\n"
         "def make_experiment(**config):\n"
-        "    assert multiprocessing.current_process().name != 'MainProcess'\n"
+        "    assert multiprocessing.current_process().name == 'MainProcess'\n"
         "    return make(**config)\n", encoding="utf-8",
     )
     result, _ = run_sweep(tmp_path, [{"seed": 1}, {"seed": 2}],

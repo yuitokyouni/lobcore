@@ -23,5 +23,10 @@ pybind11_add_module(_core MODULE
 )
 target_link_libraries(_core PRIVATE lobcore)
 target_compile_features(_core PRIVATE cxx_std_20)
+if(LOBCORE_ENABLE_OPENMP)
+  # Preserve the external OpenMP runtime search path after wheel installation
+  # (notably for libomp's @rpath install name on macOS).
+  set_target_properties(_core PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+endif()
 
 install(TARGETS _core DESTINATION lobcore)

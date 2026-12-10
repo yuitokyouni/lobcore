@@ -126,9 +126,11 @@ print((baseline.log["kind"] == 1).sum())  # 0
 
 ### 独立実験の並列実行
 
-シード・配分規則・パラメータを変えた独立実験を、複数のCPUプロセスに分配する
-[実行サンプル](docs/parallel-sweep.md)を用意しています。各実験の核とエージェントを
-新しく生成し、ログを個別保存します。`--workers 1` で逐次実行との比較もできます。
+C++のOpenMPで独立した取引所・実験をCPUスレッドに分配する
+`run_experiments(experiments, threads=4)` と[実行サンプル](docs/parallel-sweep.md)を
+用意しています。ビルド時に `LOBCORE_ENABLE_OPENMP=ON` が必要です。
+Pythonエージェントの呼び出しはGILを取得するため、通常のPythonコードは直列です。
+`threads=1` で逐次実行との比較ができます。GPUオフロードは未実装です。
 
 ## C++ のビルドとテスト
 
@@ -163,6 +165,7 @@ Google Benchmark を取得してビルドします。性能比較には Release 
 | `LOBCORE_BUILD_TESTS` | `ON` | C++ テスト |
 | `LOBCORE_BUILD_BENCH` | `OFF` | ベンチマーク |
 | `LOBCORE_BUILD_PYTHON` | `OFF` | Python 拡張 |
+| `LOBCORE_ENABLE_OPENMP` | `OFF` | 独立したC++核のOpenMP CPU並列実行 |
 | `LOBCORE_SANITIZE` | `ON` | GCC／Clang の Debug サニタイザ |
 
 Python パッケージのインストールでは、Python 拡張を有効にし、C++ テスト・ベンチマーク・サニタイザを無効にしてビルドします。

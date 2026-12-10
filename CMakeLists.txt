@@ -9,6 +9,7 @@ option(LOBCORE_BUILD_TESTS "Build unit tests (Catch2)" ON)
 option(LOBCORE_BUILD_BENCH "Build benchmarks (Google Benchmark)" OFF)
 option(LOBCORE_BUILD_PYTHON "Build Python module (pybind11)" OFF)
 option(LOBCORE_SANITIZE "Enable ASan/UBSan in Debug builds (GCC/Clang only)" ON)
+option(LOBCORE_ENABLE_OPENMP "Run independent kernels with OpenMP CPU threads" OFF)
 
 # ---- library -----------------------------------------------------------------
 add_library(lobcore STATIC
@@ -20,10 +21,16 @@ add_library(lobcore STATIC
   src/kernel/rng.cpp
   src/kernel/latency_model.cpp
   src/kernel/continuous_market.cpp
+  src/kernel/ensemble.cpp
   src/allocation.cpp
 )
 target_include_directories(lobcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 set_target_properties(lobcore PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(LOBCORE_ENABLE_OPENMP)
+  find_package(OpenMP REQUIRED COMPONENTS CXX)
+  target_link_libraries(lobcore PUBLIC OpenMP::OpenMP_CXX)
+endif()
 
 if(MSVC)
   target_compile_options(lobcore PUBLIC /W4 /permissive-)
