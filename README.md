@@ -124,6 +124,14 @@ print((baseline.log["kind"] == 1).sum())  # 0
 
 乱数ストリームの分離だけで、介入後のすべての乱数呼び出しや行動時刻が自動的に対応するわけではありません。反実仮想実験では、外生系列・初期状態・介入前ログの一致と、介入後に変化させる範囲を実験側で定義します。LLM 等の外部サービスを使う場合も、応答の保存・再利用を含めた再現条件は実験側で管理します。
 
+### 独立実験の並列実行
+
+C++のOpenMPで独立した取引所・実験をCPUスレッドに分配する
+`run_experiments(experiments, threads=4)` と[実行サンプル](docs/parallel-sweep.md)を
+用意しています。ビルド時に `LOBCORE_ENABLE_OPENMP=ON` が必要です。
+Pythonエージェントの呼び出しはGILを取得するため、通常のPythonコードは直列です。
+`threads=1` で逐次実行との比較ができます。GPUオフロードは未実装です。
+
 ## C++ のビルドとテスト
 
 ```sh
@@ -157,6 +165,7 @@ Google Benchmark を取得してビルドします。性能比較には Release 
 | `LOBCORE_BUILD_TESTS` | `ON` | C++ テスト |
 | `LOBCORE_BUILD_BENCH` | `OFF` | ベンチマーク |
 | `LOBCORE_BUILD_PYTHON` | `OFF` | Python 拡張 |
+| `LOBCORE_ENABLE_OPENMP` | `OFF` | 独立したC++核のOpenMP CPU並列実行 |
 | `LOBCORE_SANITIZE` | `ON` | GCC／Clang の Debug サニタイザ |
 
 Python パッケージのインストールでは、Python 拡張を有効にし、C++ テスト・ベンチマーク・サニタイザを無効にしてビルドします。

@@ -1,0 +1,6 @@
+[
+  {"seed": 42, "rule": "price_time", "end_time": 1000, "buy_qty": 4},
+  {"seed": 42, "rule": "pro_rata", "end_time": 1000, "buy_qty": 4},
+  {"seed": 43, "rule": "price_time", "end_time": 1000, "buy_qty": 6},
+  {"seed": 43, "rule": "pro_rata", "end_time": 1000, "buy_qty": 6}
+]

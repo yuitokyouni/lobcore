@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+import operator
 from typing import Any, Iterable
 
 import numpy as np
 
-from lobcore._core import Kernel, KernelConfig
+from lobcore._core import Kernel, KernelConfig, openmp_enabled, run_kernels
 from lobcore.agent import Agent, BatchAdapter
 from lobcore.log import LOG_DTYPE, ExperimentMeta
 
@@ -69,6 +71,15 @@ class Experiment:
         )
 
     def _run_once(self, suppress: tuple[int, ...]) -> ExperimentResult:
+        with _exclusive_experiments([self]):
+            prepared = self._prepare(suppress)
+            try:
+                prepared[0].run()
+                return self._collect(prepared, suppress)
+            finally:
+                _release_adapter(prepared)
+
+    def _prepare(self, suppress: tuple[int, ...]):
         cfg = KernelConfig()
         cfg.end_time = self.end_time
         cfg.master_seed = self.seed
@@ -91,13 +102,19 @@ class Experiment:
         ids = kernel.add_batch_agents(step, n_agents)
         if adapter is not None:
             adapter.bind_kernel(kernel)
-        for aid in suppress:
-            kernel.suppress_agent(int(aid))
-        for aid in ids:
-            kernel.schedule_wakeup(1, aid)
+        try:
+            for aid in suppress:
+                kernel.suppress_agent(int(aid))
+            for aid in ids:
+                kernel.schedule_wakeup(1, aid)
+        except BaseException:
+            if adapter is not None:
+                adapter.bind_kernel(None)
+            raise
+        return kernel, market_ids, n_agents, adapter
 
-        kernel.run()
-
+    def _collect(self, prepared, suppress: tuple[int, ...]) -> ExperimentResult:
+        kernel, market_ids, n_agents, _ = prepared
         meta = ExperimentMeta(
             master_seed=self.seed,
             allocation_rule=self.rule,
@@ -110,3 +127,62 @@ class Experiment:
         for mid in market_ids:
             state_hash ^= kernel.market_state_hash(mid)
         return ExperimentResult(log=_kernel_log(kernel), meta=meta, state_hash=state_hash)
+
+
+# Accessed under the GIL, including while native kernels release it. This also
+# prevents concurrent calls from reusing live agent state across two ensembles.
+_active_models: set[int] = set()
+
+
+@contextmanager
+def _exclusive_experiments(experiments):
+    claimed: set[int] = set()
+    for experiment in experiments:
+        if not isinstance(experiment, Experiment):
+            raise TypeError("all jobs must be Experiment instances")
+        models = ([experiment._step_fn] if experiment._step_fn is not None
+                  else experiment._agents)
+        identities = {id(experiment), *(id(model) for model in models)}
+        identities.update(id(model.__self__) for model in models
+                          if getattr(model, "__self__", None) is not None)
+        if claimed.intersection(identities) or _active_models.intersection(identities):
+            raise ValueError("experiments must not share active agent or step state")
+        claimed.update(identities)
+    _active_models.update(claimed)
+    try:
+        yield
+    finally:
+        _active_models.difference_update(claimed)
+
+
+def _release_adapter(prepared):
+    adapter = prepared[3]
+    if adapter is not None:
+        # Break kernel -> bound callback -> adapter -> kernel ownership cycles
+        # on the caller thread, including when a Python callback fails.
+        adapter.bind_kernel(None)
+
+
+def run_experiments(experiments: Iterable[Experiment], *, threads: int = 1) -> list[ExperimentResult]:
+    """Run independent, fresh experiments on C++ OpenMP CPU threads, in input order.
+
+    Python callbacks acquire the shared GIL; native exchange work releases it.
+    Agent objects/callables must be distinct across jobs. Global/closure state
+    and model-created output files must also be isolated by the caller.
+    """
+    threads = operator.index(threads)
+    if threads < 1:
+        raise ValueError("threads must be >= 1")
+    if threads > 1 and not openmp_enabled():
+        raise RuntimeError("OpenMP is disabled; rebuild with LOBCORE_ENABLE_OPENMP=ON")
+    jobs = list(experiments)
+    with _exclusive_experiments(jobs):
+        prepared = []
+        try:
+            for experiment in jobs:
+                prepared.append(experiment._prepare(()))
+            run_kernels([p[0] for p in prepared], threads)
+            return [experiment._collect(p, ()) for experiment, p in zip(jobs, prepared)]
+        finally:
+            for p in prepared:
+                _release_adapter(p)

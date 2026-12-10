@@ -124,6 +124,14 @@ The suppressed agent still wakes up normally and can use random numbers, but its
 
 Separating random streams does not automatically align every random-number call or action time after an intervention. In counterfactual experiments, the experiment must define matching exogenous series, initial states, and pre-intervention logs, as well as the scope of changes after the intervention. When using external services such as LLMs, the experiment also manages the conditions for reproducibility, including saving and reusing responses.
 
+### Running independent experiments in parallel
+
+`run_experiments(experiments, threads=4)` runs independent C++ kernels on OpenMP
+CPU threads. Enable `LOBCORE_ENABLE_OPENMP=ON` when building; see the
+[build instructions and sweep example](docs/parallel-sweep.md). Python callbacks
+acquire the shared GIL, so ordinary Python agent code remains serialized.
+Use `threads=1` as the serial reference. GPU offloading is not implemented.
+
 ## Building and testing C++
 
 ```sh
@@ -157,6 +165,7 @@ Google Benchmark is fetched and built. Use Release builds for performance compar
 | `LOBCORE_BUILD_TESTS` | `ON` | C++ tests |
 | `LOBCORE_BUILD_BENCH` | `OFF` | Benchmarks |
 | `LOBCORE_BUILD_PYTHON` | `OFF` | Python extension |
+| `LOBCORE_ENABLE_OPENMP` | `OFF` | Independent C++ kernels on OpenMP CPU threads |
 | `LOBCORE_SANITIZE` | `ON` | GCC/Clang Debug sanitizers |
 
 Installing the Python package builds with the Python extension enabled and C++ tests, benchmarks, and sanitizers disabled.

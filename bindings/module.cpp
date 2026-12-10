@@ -23,7 +23,11 @@
 #include <lobcore/kernel/rng.hpp>
 #include <lobcore/types.hpp>
 
+#include "kernel_bridge.hpp"
+
 namespace py = pybind11;
+using lobcore::python::BoundKernel;
+using lobcore::python::BoundRng;
 
 namespace {
 
@@ -105,12 +109,13 @@ PYBIND11_MODULE(_core, m) {
       .def("remaining", &lobcore::OrderBook::remaining)
       .def("state_hash", &lobcore::OrderBook::state_hash);
 
-  py::class_<lobcore::Rng>(m, "Rng")
-      .def("next_u64", &lobcore::Rng::next_u64)
-      .def("uniform", &lobcore::Rng::uniform)
-      .def("normal", &lobcore::Rng::normal)
-      .def("exponential", &lobcore::Rng::exponential)
-      .def("uniform_array", [](lobcore::Rng& rng, std::size_t n) {
+  py::class_<BoundRng>(m, "Rng")
+      .def("next_u64", [](BoundRng& rng) { return rng.stream().next_u64(); })
+      .def("uniform", [](BoundRng& rng) { return rng.stream().uniform(); })
+      .def("normal", [](BoundRng& rng, double mu, double sigma) { return rng.stream().normal(mu, sigma); })
+      .def("exponential", [](BoundRng& rng, double rate) { return rng.stream().exponential(rate); })
+      .def("uniform_array", [](BoundRng& handle, std::size_t n) {
+        auto& rng = handle.stream();
         py::array_t<double> out(static_cast<py::ssize_t>(n));
         auto buf = out.mutable_unchecked<1>();
         for (std::size_t i = 0; i < n; ++i) {
@@ -177,11 +182,17 @@ PYBIND11_MODULE(_core, m) {
       .def_readwrite("end_time", &lobcore::KernelConfig::end_time)
       .def_readwrite("master_seed", &lobcore::KernelConfig::master_seed);
 
-  py::class_<lobcore::Kernel>(m, "Kernel")
+  m.def("openmp_enabled", &lobcore::openmp_enabled);
+  m.def("run_kernels", [](const std::vector<std::shared_ptr<BoundKernel>>& kernels, int threads) {
+    lobcore::python::run_bound_kernels(kernels, threads);
+  }, py::arg("kernels"), py::arg("threads") = 1);
+
+  py::class_<BoundKernel, std::shared_ptr<BoundKernel>>(m, "Kernel")
       .def(py::init<lobcore::KernelConfig>(), py::arg("config") = lobcore::KernelConfig{})
       .def(
           "add_market",
-          [](lobcore::Kernel& k, const std::string& rule) {
+          [](BoundKernel& bound, const std::string& rule) {
+            auto& k = bound.access();
             std::unique_ptr<lobcore::AllocationRule> r;
             if (rule == "pro_rata") {
               r = std::make_unique<lobcore::ProRata>();
@@ -193,41 +204,49 @@ PYBIND11_MODULE(_core, m) {
           py::arg("rule") = "price_time")
       .def(
           "add_batch_agents",
-          [](lobcore::Kernel& k, py::object step_fn, std::size_t n) {
+          [](BoundKernel& bound, py::object step_fn, std::size_t n) {
+            auto& k = bound.access();
             return k.add_batch_agents(
-                [step_fn](const lobcore::BatchObservation& obs) {
+                [step_fn, &bound](const lobcore::BatchObservation& obs) {
+                  py::gil_scoped_acquire gil;
+                  lobcore::python::CallbackScope callback(bound);
                   return call_python_step(step_fn, obs);
                 },
                 n);
           },
           py::arg("step_fn"), py::arg("n"))
       .def("schedule_wakeup",
-           [](lobcore::Kernel& k, lobcore::Timestamp t, lobcore::AgentId id) {
-             k.schedule(t, lobcore::AgentWakeup{id});
+           [](BoundKernel& bound, lobcore::Timestamp t, lobcore::AgentId id) {
+             bound.access().schedule(t, lobcore::AgentWakeup{id});
            })
-      .def("run", &lobcore::Kernel::run)
-      .def("now", &lobcore::Kernel::now)
-      .def("agent_count", &lobcore::Kernel::agent_count)
-      .def("market_count", &lobcore::Kernel::market_count)
-      .def("master_seed", &lobcore::Kernel::master_seed)
-      .def("end_time", &lobcore::Kernel::end_time)
-      .def("batch_rejects", &lobcore::Kernel::batch_rejects)
-      .def("market_state_hash", &lobcore::Kernel::market_state_hash)
+      .def("run", [](const std::shared_ptr<BoundKernel>& k) {
+        lobcore::python::run_bound_kernels({k}, 1, false);
+      })
+      .def("now", [](BoundKernel& k) { return k.access().now(); })
+      .def("agent_count", [](BoundKernel& k) { return k.access().agent_count(); })
+      .def("market_count", [](BoundKernel& k) { return k.access().market_count(); })
+      .def("master_seed", [](BoundKernel& k) { return k.access().master_seed(); })
+      .def("end_time", [](BoundKernel& k) { return k.access().end_time(); })
+      .def("batch_rejects", [](BoundKernel& k) { return k.access().batch_rejects(); })
+      .def("market_state_hash", [](BoundKernel& k, lobcore::MarketId id) { return k.access().market_state_hash(id); })
       .def("market_best_bid",
-           [](const lobcore::Kernel& k, lobcore::MarketId id) { return k.market(id).best_bid(); })
+           [](BoundKernel& bound, lobcore::MarketId id) { return bound.access().market(id).best_bid(); })
       .def("market_best_ask",
-           [](const lobcore::Kernel& k, lobcore::MarketId id) { return k.market(id).best_ask(); })
+           [](BoundKernel& bound, lobcore::MarketId id) { return bound.access().market(id).best_ask(); })
       .def("market_remaining",
-           [](const lobcore::Kernel& k, lobcore::MarketId mid, lobcore::OrderId oid) {
-             return k.market(mid).remaining(oid);
+           [](BoundKernel& bound, lobcore::MarketId mid, lobcore::OrderId oid) {
+             return bound.access().market(mid).remaining(oid);
            })
-      .def("log_bytes", [](const lobcore::Kernel& k) { return log_to_bytes(k.emitted_log()); })
-      .def("suppress_agent", &lobcore::Kernel::suppress_agent)
-      .def("is_agent_suppressed", &lobcore::Kernel::is_agent_suppressed)
-      // Streams belong to the kernel. Copying one on each Python lookup
-      // restarts its sequence; keep the owner alive while a stream is held.
-      .def("sentinel_rng", &lobcore::Kernel::sentinel_rng,
-           py::return_value_policy::reference_internal)
-      .def("rng_for", &lobcore::Kernel::rng_for,
-           py::return_value_policy::reference_internal);
+      .def("log_bytes", [](BoundKernel& bound) { return log_to_bytes(bound.access().emitted_log()); })
+      .def("suppress_agent", [](BoundKernel& k, lobcore::AgentId id) { k.access().suppress_agent(id); })
+      .def("is_agent_suppressed", [](BoundKernel& k, lobcore::AgentId id) { return k.access().is_agent_suppressed(id); })
+      // Stream proxies retain the kernel and check concurrent access on draws.
+      .def("sentinel_rng", [](const std::shared_ptr<BoundKernel>& k, lobcore::ComponentId c) {
+        (void)k->access().sentinel_rng(c);
+        return BoundRng{k, 0, c, true};
+      })
+      .def("rng_for", [](const std::shared_ptr<BoundKernel>& k, lobcore::AgentId a, lobcore::ComponentId c) {
+        (void)k->access().rng_for(a, c);
+        return BoundRng{k, a, c, false};
+      });
 }

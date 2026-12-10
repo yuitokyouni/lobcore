@@ -10,6 +10,7 @@ from lobcore._core import (  # noqa: F401
     CancelOrder,
     Kernel,
     KernelConfig,
+    openmp_enabled,
     Level,
     MarketSnapshot,
     Order,
@@ -20,7 +21,7 @@ from lobcore._core import (  # noqa: F401
     Trade,
 )
 from lobcore.agent import Agent, BatchAdapter, Context, MarketView, View
-from lobcore.experiment import Experiment, ExperimentPairResult, ExperimentResult
+from lobcore.experiment import Experiment, ExperimentPairResult, ExperimentResult, run_experiments
 from lobcore.log import LOG_DTYPE, ExperimentMeta, read_log_file, write_log_file
 from lobcore.analysis import (
     filter_log_exclude_agent,
@@ -53,6 +54,8 @@ __all__ = [
     "ExperimentResult",
     "Kernel",
     "KernelConfig",
+    "openmp_enabled",
+    "run_experiments",
     "Level",
     "MarketSnapshot",
     "MarketView",
