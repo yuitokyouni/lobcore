@@ -8,6 +8,10 @@ namespace lobcore {
 ContinuousMarket::ContinuousMarket(std::unique_ptr<AllocationRule> rule)
     : book_(std::move(rule)), writer_(book_) {}
 
+std::unique_ptr<Market> ContinuousMarket::clone() const {
+  return std::unique_ptr<Market>(new ContinuousMarket(*this));
+}
+
 void ContinuousMarket::apply(const OrderMessage& msg, const Timestamp received_at) {
   if (const auto* add = std::get_if<AddLimit>(&msg)) {
     const Order order{add->id, add->side, add->price, add->qty, add->decided_at};

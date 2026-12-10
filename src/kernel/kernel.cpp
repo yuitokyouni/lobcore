@@ -3,6 +3,7 @@
 #include <lobcore/kernel/batch_member_agent.hpp>
 
 #include <cassert>
+#include <exception>
 #include <stdexcept>
 #include <utility>
 
@@ -62,15 +63,86 @@ void Kernel::schedule(Timestamp time, EventBody body) {
   heap_.push(std::move(event));
 }
 
-void Kernel::run() {
-  processed_.clear();
-  emitted_log_.clear();
-  events_processed_ = 0;
-  finished_         = true;
+void Kernel::require_idle() const {
+  if (running_) throw std::logic_error("kernel is running");
+  if (failed_) throw std::logic_error("kernel failed; discard this world");
+}
+
+void Kernel::run() { advance(std::nullopt); }
+
+void Kernel::run_until(Timestamp until) {
+  require_idle();
+  if (until < now_ || (paused_before_ && until < *paused_before_)) {
+    throw std::invalid_argument("checkpoint boundary cannot move backwards");
+  }
+  advance(until);
+  paused_before_ = until;
+}
+
+std::unique_ptr<Kernel> Kernel::fork(BatchStepFn replacement) const {
+  require_idle();
+  if (batch_step_ && !replacement) {
+    throw std::logic_error("fork requires an independent replacement batch callback");
+  }
+  auto child = std::make_unique<Kernel>(config_);
+  child->now_ = now_;
+  child->heap_ = heap_;
+  child->next_event_seq_ = next_event_seq_;
+  child->events_processed_ = events_processed_;
+  child->finished_ = finished_;
+  child->paused_before_ = paused_before_;
+  child->latency_ = latency_;
+  for (const auto& slot : agents_) {
+    auto agent = slot.agent->clone();
+    if (!agent) throw std::logic_error("agent clone returned null");
+    child->agents_.push_back(AgentSlot{std::move(agent), slot.rng_by_component, slot.is_batch_member});
+  }
+  for (const auto& market : markets_) {
+    auto copy = market->clone();
+    if (!copy) throw std::logic_error("market clone returned null");
+    child->markets_.push_back(std::move(copy));
+  }
+  child->processed_ = processed_;
+  child->emitted_log_ = emitted_log_;
+  child->batch_step_ = std::move(replacement);
+  child->batch_members_ = batch_members_;
+  child->batch_rejects_ = batch_rejects_;
+  child->suppressed_agents_ = suppressed_agents_;
+  child->sentinel_rng_ = sentinel_rng_;
+  child->detached_rng_ = detached_rng_;
+  return child;
+}
+
+std::vector<PendingOrder> Kernel::pending_orders() const {
+  require_idle();
+  std::vector<PendingOrder> orders;
+  for (const auto& event : heap_.ordered_events()) {
+    const auto* delivery = std::get_if<OrderDelivery>(&event.body);
+    if (!delivery) continue;
+    const auto* add = std::get_if<AddLimit>(&delivery->msg);
+    if (add) orders.push_back(PendingOrder{event.time, event.seq, delivery->from, delivery->to, *add});
+  }
+  return orders;
+}
+
+bool Kernel::drop_pending_order(std::uint64_t event_seq) {
+  require_idle();
+  return heap_.drop_pending_order(event_seq);
+}
+
+void Kernel::advance(std::optional<Timestamp> until) {
+  require_idle();
+  struct RunScope {
+    Kernel& k;
+    int exceptions = std::uncaught_exceptions();
+    explicit RunScope(Kernel& kernel) : k(kernel) { k.running_ = true; }
+    ~RunScope() { k.running_ = false; if (std::uncaught_exceptions() > exceptions) k.failed_ = true; }
+  } guard(*this);
+  finished_ = true;
 
   while (!heap_.empty()) {
     const Event next = heap_.top();
-    if (next.time > config_.end_time) {
+    if ((until && next.time >= *until) || next.time > config_.end_time) {
       break;
     }
     if (config_.max_events.has_value() && events_processed_ >= *config_.max_events) {

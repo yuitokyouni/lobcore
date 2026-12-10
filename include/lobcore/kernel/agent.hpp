@@ -1,5 +1,8 @@
 #pragma once
 
+#include <memory>
+#include <stdexcept>
+
 #include <lobcore/kernel/market.hpp>
 #include <lobcore/kernel/rng.hpp>
 #include <lobcore/kernel/types.hpp>
@@ -43,6 +46,11 @@ class AgentContext {
 class Agent {
  public:
   virtual ~Agent() = default;
+
+  // Copy owned state only; unsupported external resources must fail explicitly.
+  [[nodiscard]] virtual std::unique_ptr<Agent> clone() const {
+    throw std::logic_error("agent does not implement clone");
+  }
 
   virtual void on_wakeup(const KernelView& view, AgentContext& ctx) = 0;
 

@@ -78,6 +78,10 @@ class OrderBook {
   OrderBook();
   explicit OrderBook(std::unique_ptr<AllocationRule> rule);
 
+  // Independent branch, including allocation policy state. Ordinary copies used
+  // for rollback retain their existing shared-policy semantics.
+  [[nodiscard]] OrderBook fork() const;
+
   // 発生した約定を返す。残数量は板に載る。
   // 契約違反なら空を返し、板は変えない。
   std::vector<Trade> add_limit(const Order& order, Timestamp received_at);
