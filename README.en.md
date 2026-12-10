@@ -124,6 +124,13 @@ The suppressed agent still wakes up normally and can use random numbers, but its
 
 Separating random streams does not automatically align every random-number call or action time after an intervention. In counterfactual experiments, the experiment must define matching exogenous series, initial states, and pre-intervention logs, as well as the scope of changes after the intervention. When using external services such as LLMs, the experiment also manages the conditions for reproducibility, including saving and reusing responses.
 
+### Running independent experiments in parallel
+
+The [CPU sweep example](docs/parallel-sweep.md) distributes independent seeds,
+allocation rules and parameter settings across Python processes. Each job
+constructs fresh agents and a kernel and writes a separate log. Use
+`--workers 1` for a serial reference run.
+
 ## Building and testing C++
 
 ```sh
