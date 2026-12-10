@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,6 +28,9 @@ class MarketView:
     best_ask: LevelView | None
     _remaining_fn: Any = field(default=None, repr=False)
 
+    def __deepcopy__(self, memo):
+        raise TypeError("MarketView is callback-scoped; store plain values instead")
+
     def remaining(self, order_id: int) -> int | None:
         if self._remaining_fn is None:
             raise NotImplementedError(
@@ -39,6 +43,9 @@ class MarketView:
 class View:
     now: int
     markets: list[MarketView]
+
+    def __deepcopy__(self, memo):
+        raise TypeError("View is callback-scoped; store plain values instead")
 
     @classmethod
     def from_observation(cls, obs: BatchObservation, remaining_fns: list[Any] | None = None) -> View:
@@ -76,6 +83,9 @@ class Context:
         self._order_id_base = (
             order_id_base if order_id_base is not None else (self.agent_id << 32)
         )
+
+    def __deepcopy__(self, memo):
+        raise TypeError("Context is callback-scoped; store plain values instead")
 
     def rng(self, component: int) -> Rng:
         if self._kernel is None:
@@ -146,6 +156,26 @@ class BatchAdapter:
 
     def bind_kernel(self, kernel: Kernel | None) -> None:
         self._kernel = kernel
+
+    def clone_unbound(self) -> BatchAdapter:
+        # The new native kernel is installed after cloning its callback owner.
+        # Retained RNG proxies are then copied with an explicit owner mapping.
+        clone = BatchAdapter([], strict=self._strict)
+        clone._stopped = self._stopped.copy()
+        clone._seq = self._seq.copy()
+        return clone
+
+    def clone_agents_into(self, clone: BatchAdapter, kernel: Kernel) -> None:
+        memo = {id(self): clone}
+        if self._kernel is not None:
+            memo[id(self._kernel)] = kernel
+        try:
+            clone._agents = copy.deepcopy(self._agents, memo)
+        except Exception as error:
+            raise TypeError("agent state cannot be checkpointed; implement __deepcopy__ for owned state") from error
+        if any(a is b for a, b in zip(self._agents, clone._agents)):
+            raise TypeError("checkpoint agents must be independent copies")
+        clone.bind_kernel(kernel)
 
     def _remaining_fns(self) -> list[Any] | None:
         if self._kernel is None:

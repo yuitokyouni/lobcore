@@ -16,12 +16,14 @@ from lobcore._core import (  # noqa: F401
     Order,
     OrderBook,
     OrderSubmission,
+    PendingOrder,
     Rng,
     Side,
     Trade,
 )
 from lobcore.agent import Agent, BatchAdapter, Context, MarketView, View
-from lobcore.experiment import Experiment, ExperimentPairResult, ExperimentResult, run_experiments
+from lobcore.experiment import (Checkpoint, World, Experiment, ExperimentPairResult,
+                               ExperimentResult, run_experiments, run_branches)
 from lobcore.log import LOG_DTYPE, ExperimentMeta, read_log_file, write_log_file
 from lobcore.analysis import (
     filter_log_exclude_agent,
@@ -56,6 +58,10 @@ __all__ = [
     "KernelConfig",
     "openmp_enabled",
     "run_experiments",
+    "run_branches",
+    "Checkpoint",
+    "World",
+    "PendingOrder",
     "Level",
     "MarketSnapshot",
     "MarketView",
