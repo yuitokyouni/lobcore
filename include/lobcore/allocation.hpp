@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include <lobcore/kernel/allocation_rule.hpp>
@@ -39,6 +41,9 @@ struct AllocateResult {
 class AllocationRule {
  public:
   virtual ~AllocationRule() = default;
+  [[nodiscard]] virtual std::unique_ptr<AllocationRule> clone() const {
+    throw std::logic_error("allocation rule does not implement clone");
+  }
 
   // 同一価格レベル内の全 maker に対し、take 数量を配分する。
   // fills は seq 昇順。qty == 0 の maker は含めない。
@@ -49,6 +54,9 @@ class AllocationRule {
 
 class PriceTimePriority final : public AllocationRule {
  public:
+  [[nodiscard]] std::unique_ptr<AllocationRule> clone() const override {
+    return std::make_unique<PriceTimePriority>(*this);
+  }
   [[nodiscard]] AllocateResult allocate_level(const LevelMaker* makers,
                                               std::size_t         maker_count,
                                               Qty                 take) const override;
@@ -56,6 +64,9 @@ class PriceTimePriority final : public AllocationRule {
 
 class ProRata final : public AllocationRule {
  public:
+  [[nodiscard]] std::unique_ptr<AllocationRule> clone() const override {
+    return std::make_unique<ProRata>(*this);
+  }
   [[nodiscard]] AllocateResult allocate_level(const LevelMaker* makers,
                                               std::size_t         maker_count,
                                               Qty                 take) const override;

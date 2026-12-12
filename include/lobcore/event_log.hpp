@@ -62,6 +62,10 @@ class BookEventLogWriter {
  public:
   explicit BookEventLogWriter(OrderBook& book) : book_(book) {}
 
+  // Rebind the writer to a cloned book, preserving acceptance numbering.
+  BookEventLogWriter(const BookEventLogWriter& source, OrderBook& book)
+      : book_(book), next_acceptance_seq_(source.next_acceptance_seq_) {}
+
   std::vector<Trade> add_limit(const Order& order, Timestamp received_at, const LogEmitFn& emit);
   bool               cancel(OrderId id, Timestamp received_at, const LogEmitFn& emit);
 

@@ -24,3 +24,6 @@ if(LOBCORE_VALGRIND_INCLUDE_DIR)
 else()
   message(STATUS "Skipping cross_sweep_profile (valgrind/callgrind.h not found)")
 endif()
+
+add_executable(lobcore_checkpoint_bench bench_checkpoint.cpp)
+target_link_libraries(lobcore_checkpoint_bench PRIVATE lobcore benchmark::benchmark)

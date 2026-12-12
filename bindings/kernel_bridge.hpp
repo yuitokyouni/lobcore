@@ -50,7 +50,8 @@ struct BoundRng {
 };
 
 inline void run_bound_kernels(const std::vector<std::shared_ptr<BoundKernel>>& kernels,
-                              int threads, bool wrap_errors = true) {
+                              int threads, bool wrap_errors = true,
+                              std::optional<Timestamp> until = std::nullopt) {
   std::unordered_set<BoundKernel*> unique;
   std::vector<Kernel*> native;
   for (const auto& k : kernels) {
@@ -75,7 +76,8 @@ inline void run_bound_kernels(const std::vector<std::shared_ptr<BoundKernel>>& k
     // Argument conversion, ownership and destruction happen with the GIL held.
     // Python callbacks acquire it themselves; native exchange work does not.
     pybind11::gil_scoped_release release;
-    run_kernels(native, threads);
+    if (until) native.at(0)->run_until(*until);
+    else run_kernels(native, threads);
   } catch (const KernelRunError& error) {
     if (!wrap_errors) std::rethrow_exception(error.cause());
     // The team has joined and the caller has reacquired the GIL before Python

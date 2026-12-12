@@ -113,6 +113,11 @@ PYBIND11_MODULE(_core, m) {
       .def("next_u64", [](BoundRng& rng) { return rng.stream().next_u64(); })
       .def("uniform", [](BoundRng& rng) { return rng.stream().uniform(); })
       .def("normal", [](BoundRng& rng, double mu, double sigma) { return rng.stream().normal(mu, sigma); })
+      .def("__deepcopy__", [](const BoundRng& rng, py::dict memo) {
+        auto owner = py::module_::import("copy").attr("deepcopy")(py::cast(rng.owner), memo)
+                         .cast<std::shared_ptr<BoundKernel>>();
+        return BoundRng{std::move(owner), rng.agent, rng.component, rng.sentinel};
+      })
       .def("exponential", [](BoundRng& rng, double rate) { return rng.stream().exponential(rate); })
       .def("uniform_array", [](BoundRng& handle, std::size_t n) {
         auto& rng = handle.stream();
@@ -177,6 +182,14 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("order_from_sleeping_agent",
                     &lobcore::BatchRejectCounts::order_from_sleeping_agent);
 
+  py::class_<lobcore::PendingOrder>(m, "PendingOrder")
+      .def_readonly("time", &lobcore::PendingOrder::time)
+      .def_readonly("event_seq", &lobcore::PendingOrder::event_seq)
+      .def_readonly("agent_id", &lobcore::PendingOrder::agent_id)
+      .def_readonly("market_id", &lobcore::PendingOrder::market_id)
+      .def_readonly("order", &lobcore::PendingOrder::order)
+      .def_property_readonly("order_id", [](const lobcore::PendingOrder& p) { return p.order.id; });
+
   py::class_<lobcore::KernelConfig>(m, "KernelConfig")
       .def(py::init<>())
       .def_readwrite("end_time", &lobcore::KernelConfig::end_time)
@@ -222,6 +235,33 @@ PYBIND11_MODULE(_core, m) {
       .def("run", [](const std::shared_ptr<BoundKernel>& k) {
         lobcore::python::run_bound_kernels({k}, 1, false);
       })
+      .def("run_until", [](const std::shared_ptr<BoundKernel>& k, lobcore::Timestamp until) {
+        lobcore::python::run_bound_kernels({k}, 1, false, until);
+      })
+      .def("fork", [](const std::shared_ptr<BoundKernel>& parent, py::object step_fn) {
+        if (parent->busy) throw std::runtime_error("kernel is running");
+        auto& source = parent->access();
+        auto child = std::make_shared<BoundKernel>(lobcore::KernelConfig{});
+        lobcore::BatchStepFn callback;
+        if (!step_fn.is_none()) {
+          auto* bound = child.get();
+          callback = [step_fn, bound](const lobcore::BatchObservation& obs) {
+            py::gil_scoped_acquire gil;
+            lobcore::python::CallbackScope scope(*bound);
+            return call_python_step(step_fn, obs);
+          };
+        }
+        child->kernel = std::move(*source.fork(std::move(callback)));
+        return child;
+      }, py::arg("step_fn") = py::none())
+      .def("pending_orders", [](BoundKernel& k) { return k.access().pending_orders(); })
+      .def("drop_pending_order", [](BoundKernel& k, std::uint64_t seq) {
+        return k.access().drop_pending_order(seq);
+      })
+      .def("__deepcopy__", [](BoundKernel&, py::dict) -> py::object {
+        throw py::type_error("Kernel handles must be rebound by checkpoint cloning");
+      })
+      .def("is_running", [](BoundKernel& k) { return k.busy; })
       .def("now", [](BoundKernel& k) { return k.access().now(); })
       .def("agent_count", [](BoundKernel& k) { return k.access().agent_count(); })
       .def("market_count", [](BoundKernel& k) { return k.access().market_count(); })

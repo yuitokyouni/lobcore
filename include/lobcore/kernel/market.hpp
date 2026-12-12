@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <stdexcept>
 
 #include <lobcore/book.hpp>
 #include <lobcore/event_log.hpp>
@@ -37,6 +38,9 @@ class MarketContext {
 class Market {
  public:
   virtual ~Market() = default;
+  [[nodiscard]] virtual std::unique_ptr<Market> clone() const {
+    throw std::logic_error("market does not implement clone");
+  }
 
   virtual void on_order(const OrderMessage& msg, Timestamp received_at, MarketContext& ctx) = 0;
   virtual void on_time(MarketTimerId timer, Timestamp time, MarketContext& ctx)             = 0;
@@ -50,6 +54,8 @@ class Market {
 class ContinuousMarket final : public Market {
  public:
   explicit ContinuousMarket(std::unique_ptr<AllocationRule> rule = std::make_unique<PriceTimePriority>());
+
+  [[nodiscard]] std::unique_ptr<Market> clone() const override;
 
   void on_order(const OrderMessage& msg, Timestamp received_at, MarketContext& ctx) override;
   void on_time(MarketTimerId timer, Timestamp time, MarketContext& ctx) override;
@@ -66,6 +72,10 @@ class ContinuousMarket final : public Market {
   void apply(const OrderMessage& msg, Timestamp received_at);
 
  private:
+  // A default copy would leave writer_ referring to the parent's book.
+  explicit ContinuousMarket(const ContinuousMarket& source)
+      : book_(source.book_.fork()), writer_(source.writer_, book_) {}
+
   OrderBook                       book_;
   BookEventLogWriter              writer_;
 };

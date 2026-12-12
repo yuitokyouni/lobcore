@@ -48,6 +48,14 @@ OrderBook::OrderBook(std::unique_ptr<AllocationRule> rule)
       rule_(rule ? std::shared_ptr<AllocationRule>(std::move(rule))
                  : std::make_shared<PriceTimePriority>()) {}
 
+OrderBook OrderBook::fork() const {
+  auto policy = rule_->clone();
+  if (!policy) throw std::logic_error("allocation clone returned null");
+  OrderBook copy(*this);
+  copy.rule_ = std::shared_ptr<AllocationRule>(std::move(policy));
+  return copy;
+}
+
 std::vector<Trade> OrderBook::add_limit(const Order& order, Timestamp received_at) {
   if (order.qty <= 0) {
     ++rejects_.non_positive_qty;

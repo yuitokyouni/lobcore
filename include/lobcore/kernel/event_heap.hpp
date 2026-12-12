@@ -20,6 +20,30 @@ class EventHeap {
 
   void pop() { heap_.pop(); }
 
+  [[nodiscard]] std::vector<Event> ordered_events() const {
+    auto copy = heap_;
+    std::vector<Event> result;
+    result.reserve(copy.size());
+    while (!copy.empty()) { result.push_back(copy.top()); copy.pop(); }
+    return result;
+  }
+
+  bool drop_pending_order(std::uint64_t seq) {
+    auto copy = heap_;
+    decltype(heap_) kept;
+    bool removed = false;
+    while (!copy.empty()) {
+      const auto& event = copy.top();
+      const auto* delivery = std::get_if<OrderDelivery>(&event.body);
+      if (event.seq == seq && delivery && std::holds_alternative<AddLimit>(delivery->msg)) {
+        removed = true;
+      } else { kept.push(event); }
+      copy.pop();
+    }
+    if (removed) heap_.swap(kept);
+    return removed;
+  }
+
   void clear() {
     while (!heap_.empty()) {
       heap_.pop();

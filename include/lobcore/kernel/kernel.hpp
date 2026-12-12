@@ -20,6 +20,14 @@
 
 namespace lobcore {
 
+struct PendingOrder {
+  Timestamp time;
+  std::uint64_t event_seq;
+  AgentId agent_id;
+  MarketId market_id;
+  AddLimit order;
+};
+
 class Kernel {
  public:
   explicit Kernel(KernelConfig config = {});
@@ -32,7 +40,14 @@ class Kernel {
 
   void schedule(Timestamp time, EventBody body);
 
+  // Continuations append history; max_events is a lifetime event budget.
   void run();
+  // Process events with time < until; time boundaries preserve wakeup batches.
+  void run_until(Timestamp until);
+  // Batch callbacks must be explicitly cloned/rebound by their owner.
+  [[nodiscard]] std::unique_ptr<Kernel> fork(BatchStepFn replacement = {}) const;
+  [[nodiscard]] std::vector<PendingOrder> pending_orders() const;
+  bool drop_pending_order(std::uint64_t event_seq);
 
   [[nodiscard]] Timestamp now() const noexcept { return now_; }
   [[nodiscard]] std::uint64_t events_processed() const noexcept { return events_processed_; }
@@ -77,6 +92,8 @@ class Kernel {
   [[nodiscard]] bool schedule_agent_wakeup(AgentId agent, Timestamp time);
   void               submit_order(AgentId from, MarketId to, OrderMessage msg);
 
+  void advance(std::optional<Timestamp> until);
+  void require_idle() const;
   void dispatch(const Event& event);
   void dispatch_order_delivery(const OrderDelivery& delivery);
   void dispatch_market_time_event(const MarketTimeEvent& event);
@@ -93,6 +110,9 @@ class Kernel {
   std::uint64_t      next_event_seq_   = 0;
   std::uint64_t      events_processed_ = 0;
   bool               finished_         = false;
+  bool running_ = false;
+  bool failed_ = false;
+  std::optional<Timestamp> paused_before_;
   LatencyModel       latency_;
   std::vector<AgentSlot> agents_;
   std::vector<std::unique_ptr<Market>> markets_;
