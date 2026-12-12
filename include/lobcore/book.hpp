@@ -116,6 +116,7 @@ class OrderBook {
   struct Location {
     Side  side;
     Price price;
+    std::uint32_t node;
   };
 
   detail::DenseBookSide               bids_;
