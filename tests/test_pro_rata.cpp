@@ -196,3 +196,39 @@ TEST_CASE("pro-rata rejects when T times resting qty would overflow int64") {
   CHECK(book.remaining(1).value_or(-1) == large);
   CHECK_FALSE(book.remaining(2).has_value());
 }
+
+TEST_CASE("a later overflowing level preserves earlier makers and reception time") {
+  for (Side side : {Side::Buy, Side::Sell}) {
+    auto book = make_pro_rata_book();
+    const Price first = side == Side::Sell ? 99 : 101;
+    constexpr Qty large = Qty{1} << 62;
+    book.add_limit({1, side, first, 1}, 1);
+    book.add_limit({2, side, 100, large}, 2);
+    auto branch = book.fork();
+    REQUIRE(branch.add_limit({3, opposite(side), 100, 3}, 10).empty());
+    CHECK(branch.rejects().allocation_overflow == 1);
+    CHECK(branch.remaining(1) == 1);
+    CHECK(branch.remaining(2) == large);
+    CHECK_FALSE(branch.remaining(3));
+    CHECK(branch.locations_consistent());
+    const auto trades = branch.add_limit({3, opposite(side), first, 1}, 3);
+    REQUIRE(trades.size() == 1);
+    CHECK(trades.front().maker_id == 1);
+    CHECK(book.remaining(1) == 1);
+    CHECK(book.rejects().allocation_overflow == 0);
+  }
+}
+
+TEST_CASE("rest preparation failure leaves planned trades and timestamps untouched") {
+  auto book = make_pro_rata_book();
+  book.add_limit({1, Side::Buy, 1, 1}, 1);
+  book.add_limit({2, Side::Sell, 100, 1}, 2);
+  const auto before = book.state_hash();
+  const Order wide{3, Side::Buy, std::numeric_limits<Price>::max(), 2};
+  REQUIRE_THROWS_AS(book.add_limit(wide, 10), std::length_error);
+  CHECK(book.state_hash() == before);
+  CHECK(book.locations_consistent());
+  CHECK(book.remaining(2) == 1);
+  REQUIRE(book.add_limit({3, Side::Buy, 100, 2}, 3).size() == 1);
+  CHECK(book.remaining(3) == 1);
+}

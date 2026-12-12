@@ -1,6 +1,8 @@
 #include <lobcore/detail/dense_book_side.hpp>
 
 #include <algorithm>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace lobcore::detail {
@@ -11,18 +13,14 @@ std::size_t bitmap_words(std::size_t n_levels) {
   return (n_levels + 63) / 64;
 }
 
-int highest_set_bit_in_word(std::uint64_t word) {
-  if (word == 0) {
-    return -1;
+template <class T>
+void reserve_for(std::vector<T>& v, std::size_t extra) {
+  if (extra > v.max_size() - v.size()) throw std::length_error("book capacity");
+  const auto needed = v.size() + extra;
+  if (needed > v.capacity()) {
+    const auto growth = std::min(v.capacity(), v.max_size() - v.capacity());
+    v.reserve(std::max(needed, v.capacity() + growth));
   }
-  return 63 - __builtin_clzll(word);
-}
-
-int lowest_set_bit_in_word(std::uint64_t word) {
-  if (word == 0) {
-    return -1;
-  }
-  return __builtin_ctzll(word);
 }
 
 }  // namespace
@@ -32,8 +30,8 @@ void DenseBookSide::grow_to_include(const Price price) {
     min_price_   = price;
     max_price_   = price;
     level_count_ = 1;
-    levels_.assign(1, Level{});
-    bitmap_.assign(1, 0);
+    levels_.resize(1);
+    bitmap_.resize(1);
     return;
   }
 
@@ -55,7 +53,8 @@ void DenseBookSide::grow_to_include(const Price price) {
 }
 
 void DenseBookSide::rebuild_bitmap() {
-  bitmap_.assign(bitmap_words(levels_.size()), 0);
+  bitmap_.resize(bitmap_words(levels_.size()));
+  std::fill(bitmap_.begin(), bitmap_.end(), 0);
   for (std::size_t i = 0; i < levels_.size(); ++i) {
     if (levels_[i].head != kNull) {
       set_bit(i);
@@ -117,31 +116,39 @@ void DenseBookSide::unlink_node(const Price price, const std::uint32_t index) {
 }
 
 std::optional<Price> DenseBookSide::best_price() const {
-  if (level_count_ == 0) {
-    return std::nullopt;
-  }
-
-  if (best_is_highest_price_) {
-    for (std::size_t w = bitmap_.size(); w-- > 0;) {
-      const int bit = highest_set_bit_in_word(bitmap_[w]);
-      if (bit >= 0) {
-        return min_price_ + static_cast<Price>(w * 64 + static_cast<std::size_t>(bit));
-      }
-    }
-    return std::nullopt;
-  }
-
-  for (std::size_t w = 0; w < bitmap_.size(); ++w) {
-    const int bit = lowest_set_bit_in_word(bitmap_[w]);
-    if (bit >= 0) {
-      return min_price_ + static_cast<Price>(w * 64 + static_cast<std::size_t>(bit));
-    }
-  }
-  return std::nullopt;
+  std::optional<Price> result;
+  for_each_price([&](Price p) {
+    result = p;
+    return false;
+  });
+  return result;
 }
 
-void DenseBookSide::add_resting(const OrderId id, const Price price, const Qty qty,
-                                const std::uint64_t seq) {
+std::uint32_t DenseBookSide::prepare_rest(Price price, Qty qty) {
+  if (qty > std::numeric_limits<Qty>::max() - level_qty_at(price)) {
+    throw std::overflow_error("level quantity");
+  }
+  if (!level_count_ || price < min_price_ || price > max_price_) {
+    const auto low = level_count_ ? std::min(price, min_price_) : price;
+    const auto high = level_count_ ? std::max(price, max_price_) : price;
+    const auto span = static_cast<std::uint64_t>(high) - static_cast<std::uint64_t>(low);
+    if (span >= levels_.max_size()) throw std::length_error("price span");
+    const auto count = static_cast<std::size_t>(span) + 1;
+    reserve_for(levels_, count - levels_.size());
+    reserve_for(bitmap_, bitmap_words(count) - bitmap_.size());
+  }
+  if (!free_nodes_.empty()) return free_nodes_.back();
+  if (pool_.size() >= kNull) throw std::length_error("node index");
+  reserve_for(pool_, 1);
+  return static_cast<std::uint32_t>(pool_.size());
+}
+
+void DenseBookSide::prepare_removals(std::size_t count) {
+  reserve_for(free_nodes_, count);
+}
+
+void DenseBookSide::add_resting(OrderId id, Price price, Qty qty,
+                                std::uint64_t seq) noexcept {
   grow_to_include(price);
   const std::size_t li = price_index(price);
   Level&            lv = levels_[li];
@@ -163,22 +170,13 @@ void DenseBookSide::add_resting(const OrderId id, const Price price, const Qty q
   lv.total_qty += qty;
 }
 
-bool DenseBookSide::cancel_at(const OrderId id, const Price price) {
-  if (level_count_ == 0 || price < min_price_ || price > max_price_) {
-    return false;
+void DenseBookSide::reduce(Price price, std::uint32_t index, Qty qty) noexcept {
+  if (pool_[index].qty == qty) {
+    unlink_node(price, index);
+  } else {
+    pool_[index].qty -= qty;
+    levels_[price_index(price)].total_qty -= qty;
   }
-  const std::size_t li = price_index(price);
-  if (!bit_set(li)) {
-    return false;
-  }
-
-  for (std::uint32_t cur = levels_[li].head; cur != kNull; cur = pool_[cur].next) {
-    if (pool_[cur].id == id) {
-      unlink_node(price, cur);
-      return true;
-    }
-  }
-  return false;
 }
 
 Qty DenseBookSide::level_qty_at(const Price price) const {
@@ -206,34 +204,6 @@ std::vector<DenseBookSide::RestingOrder> DenseBookSide::makers_at(const Price pr
     out.push_back(RestingOrder{node.id, node.qty, node.seq});
   }
   return out;
-}
-
-void DenseBookSide::apply_fills(const Price price,
-                                const std::vector<std::pair<OrderId, Qty>>& fills) {
-  if (level_count_ == 0 || price < min_price_ || price > max_price_) {
-    return;
-  }
-  const std::size_t li = price_index(price);
-  Level&            lv = levels_[li];
-
-  for (const auto& [maker_id, fill_qty] : fills) {
-    for (std::uint32_t cur = lv.head; cur != kNull; cur = pool_[cur].next) {
-      if (pool_[cur].id == maker_id) {
-        pool_[cur].qty -= fill_qty;
-        lv.total_qty -= fill_qty;
-        break;
-      }
-    }
-  }
-
-  std::uint32_t cur = lv.head;
-  while (cur != kNull) {
-    const std::uint32_t next = pool_[cur].next;
-    if (pool_[cur].qty == 0) {
-      unlink_node(price, cur);
-    }
-    cur = next;
-  }
 }
 
 bool DenseBookSide::level_nonempty(const Price price) const {

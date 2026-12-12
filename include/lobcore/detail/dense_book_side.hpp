@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -23,16 +24,46 @@ class DenseBookSide {
 
   std::optional<Price> best_price() const;
 
-  void add_resting(OrderId id, Price price, Qty qty, std::uint64_t seq);
-  bool cancel_at(OrderId id, Price price);
+  // Preparation changes capacities only. No intervening mutation is allowed.
+  std::uint32_t prepare_rest(Price price, Qty qty);
+  void add_resting(OrderId id, Price price, Qty qty, std::uint64_t seq) noexcept;
+  void prepare_removals(std::size_t count);
+  void reduce(Price price, std::uint32_t index, Qty qty) noexcept;
+  Qty quantity(std::uint32_t index) const noexcept { return pool_[index].qty; }
 
   Qty level_qty_at(Price price) const;
   std::vector<RestingOrder> makers_at(Price price) const;
 
-  void apply_fills(Price price, const std::vector<std::pair<OrderId, Qty>>& fills);
+  template <typename Fn>
+  void for_each_price(Fn&& visit) const {
+    for (std::size_t n = 0; n < bitmap_.size(); ++n) {
+      const auto w = best_is_highest_price_ ? bitmap_.size() - 1 - n : n;
+      auto bits = bitmap_[w];
+      while (bits) {
+        const int bit = best_is_highest_price_ ? 63 - std::countl_zero(bits)
+                                               : std::countr_zero(bits);
+        const auto price = min_price_ + static_cast<Price>(w * 64 + bit);
+        if (!visit(price)) return;
+        bits &= ~(1ULL << bit);
+      }
+    }
+  }
 
   template <typename Fn>
-  void for_each_level(Fn&& fn) const;
+  void for_each_node(Price price, Fn&& visit) const {
+    for (auto i = levels_[price_index(price)].head; i != kNull; i = pool_[i].next) {
+      const auto& node = pool_[i];
+      visit(i, RestingOrder{node.id, node.qty, node.seq});
+    }
+  }
+
+  template <typename Fn>
+  void for_each_level(Fn&& fn) const {
+    for_each_price([&](Price price) {
+      fn(price, makers_at(price));
+      return true;
+    });
+  }
 
   bool level_nonempty(Price price) const;
 
@@ -81,54 +112,5 @@ class DenseBookSide {
   std::vector<Node>        pool_;
   std::vector<std::uint32_t> free_nodes_;
 };
-
-template <typename Fn>
-void DenseBookSide::for_each_level(Fn&& fn) const {
-  if (level_count_ == 0) {
-    return;
-  }
-
-  auto highest_bit = [](std::uint64_t word) -> int {
-    if (word == 0) {
-      return -1;
-    }
-    return 63 - __builtin_clzll(word);
-  };
-  auto lowest_bit = [](std::uint64_t word) -> int {
-    if (word == 0) {
-      return -1;
-    }
-    return __builtin_ctzll(word);
-  };
-
-  if (best_is_highest_price_) {
-    for (std::size_t w = bitmap_.size(); w-- > 0;) {
-      std::uint64_t word = bitmap_[w];
-      while (word != 0) {
-        const int         bit = highest_bit(word);
-        const std::size_t idx = w * 64 + static_cast<std::size_t>(bit);
-        if (idx < levels_.size()) {
-          fn(min_price_ + static_cast<Price>(idx),
-             makers_at(min_price_ + static_cast<Price>(idx)));
-        }
-        word &= ~(1ULL << bit);
-      }
-    }
-    return;
-  }
-
-  for (std::size_t w = 0; w < bitmap_.size(); ++w) {
-    std::uint64_t word = bitmap_[w];
-    while (word != 0) {
-      const int         bit = lowest_bit(word);
-      const std::size_t idx = w * 64 + static_cast<std::size_t>(bit);
-      if (idx < levels_.size()) {
-        fn(min_price_ + static_cast<Price>(idx),
-           makers_at(min_price_ + static_cast<Price>(idx)));
-      }
-      word &= ~(1ULL << bit);
-    }
-  }
-}
 
 }  // namespace lobcore::detail

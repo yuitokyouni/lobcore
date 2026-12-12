@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -26,16 +28,6 @@ std::uint64_t fnv1a_u64(std::uint64_t hash, std::uint64_t value) {
 
 std::uint64_t fnv1a_i64(std::uint64_t hash, std::int64_t value) {
   return fnv1a_u64(hash, static_cast<std::uint64_t>(value));
-}
-
-std::vector<LevelMaker> makers_from_level(
-    const std::vector<detail::DenseBookSide::RestingOrder>& level) {
-  std::vector<LevelMaker> makers;
-  makers.reserve(level.size());
-  for (const auto& order : level) {
-    makers.push_back(LevelMaker{order.id, order.qty, order.seq});
-  }
-  return makers;
 }
 
 }  // namespace
@@ -74,93 +66,93 @@ std::vector<Trade> OrderBook::add_limit(const Order& order, Timestamp received_a
     return {};
   }
 
-  const OrderBook checkpoint(*this);
-
-  has_last_received_ = true;
-  last_received_at_  = received_at;
-
-  std::vector<Trade> trades;
-  Qty                remaining_qty = order.qty;
-  bool               overflow    = false;
-
-  auto match_and_rest = [&](detail::DenseBookSide& opposite, detail::DenseBookSide& own,
-                            Side own_side, auto stop_crossing) {
-    while (remaining_qty > 0) {
-      const auto best = opposite.best_price();
-      if (!best || stop_crossing(*best, order.price)) {
-        break;
-      }
-
-      const Price price       = *best;
-      const auto  makers_vec  = opposite.makers_at(price);
-      const Qty   level_total = opposite.level_qty_at(price);
-      const Qty   take        = std::min(remaining_qty, level_total);
-      const auto  makers      = makers_from_level(makers_vec);
-
-      const AllocateResult allocation =
-          rule_->allocate_level(makers.data(), makers.size(), take);
-      if (allocation.status == AllocateStatus::Overflow) {
-        overflow = true;
-        return;
-      }
-
-      std::vector<std::pair<OrderId, Qty>> fill_pairs;
-      fill_pairs.reserve(allocation.fills.size());
-      for (const LevelFill& fill : allocation.fills) {
-        trades.push_back(Trade{.maker_id = fill.maker_id,
-                               .taker_id = order.id,
-                               .price    = price,
-                               .qty      = fill.qty});
-        fill_pairs.emplace_back(fill.maker_id, fill.qty);
-        for (const auto& maker : makers_vec) {
-          if (maker.id == fill.maker_id && maker.qty == fill.qty) {
-            locations_.erase(fill.maker_id);
-            break;
-          }
-        }
-      }
-      opposite.apply_fills(price, fill_pairs);
-      remaining_qty -= take;
-    }
-
-    if (!overflow && remaining_qty > 0) {
-      own.add_resting(order.id, order.price, remaining_qty, next_seq_++);
-      locations_[order.id] = Location{own_side, order.price};
-    }
+  auto& own = order.side == Side::Buy ? bids_ : asks_;
+  auto& other = order.side == Side::Buy ? asks_ : bids_;
+  struct FillRef {
+    std::uint32_t node;
+    bool full;
   };
+  std::vector<Trade> trades;
+  std::vector<FillRef> refs;
+  std::vector<LevelMaker> makers;
+  Qty rest = order.qty;
+  std::size_t removals = 0;
+  bool overflow = false;
 
-  if (order.side == Side::Buy) {
-    match_and_rest(asks_, bids_, Side::Buy, std::greater<>{});
-  } else {
-    match_and_rest(bids_, asks_, Side::Sell, std::less<>{});
-  }
+  // Plan in price order. A later level may reject the whole order.
+  other.for_each_price([&](Price price) {
+    if (order.side == Side::Buy ? price > order.price : price < order.price) return false;
+    const Qty take = std::min(rest, other.level_qty_at(price));
+    makers.clear();
+    other.for_each_node(price, [&](auto, const auto& maker) {
+      makers.push_back({maker.id, maker.qty, maker.seq});
+    });
+    const auto allocation = rule_->allocate_level(makers.data(), makers.size(), take);
+    if (allocation.status == AllocateStatus::Overflow) {
+      overflow = true;
+      return false;
+    }
 
+    // AllocationRule emits positive fills in maker sequence order.
+    std::size_t pos = 0;
+    Qty left = take;
+    for (const auto& fill : allocation.fills) {
+      while (pos < makers.size() && makers[pos].id != fill.maker_id) ++pos;
+      if (pos == makers.size() || fill.qty <= 0 || fill.qty > left ||
+          fill.qty > makers[pos].qty) {
+        throw std::logic_error("invalid allocation fill");
+      }
+      const bool full = fill.qty == makers[pos++].qty;
+      refs.push_back({locations_.at(fill.maker_id).node, full});
+      trades.push_back({fill.maker_id, order.id, price, fill.qty});
+      removals += full;
+      left -= fill.qty;
+    }
+    if (left != 0) throw std::logic_error("incomplete allocation");
+    rest -= take;
+    return rest > 0;
+  });
   if (overflow) {
-    bids_              = checkpoint.bids_;
-    asks_              = checkpoint.asks_;
-    locations_         = checkpoint.locations_;
-    has_last_received_ = checkpoint.has_last_received_;
-    last_received_at_  = checkpoint.last_received_at_;
     ++rejects_.allocation_overflow;
     return {};
   }
 
+  // Prepare all capacity before touching live nodes. No map iterator survives
+  // insertion: it may rehash. Integer key erasure cannot throw.
+  other.prepare_removals(removals);
+  if (rest > 0) {
+    if (next_seq_ == std::numeric_limits<std::uint64_t>::max()) {
+      throw std::overflow_error("order sequence");
+    }
+    const auto node = own.prepare_rest(order.price, rest);
+    if (!locations_.try_emplace(order.id, Location{order.side, order.price, node}).second) {
+      throw std::logic_error("duplicate resting order");
+    }
+  }
+
+  auto commit = [&]() noexcept {
+    for (std::size_t i = 0; i < trades.size(); ++i) {
+      const auto& t = trades[i];
+      other.reduce(t.price, refs[i].node, t.qty);
+      if (refs[i].full) locations_.erase(t.maker_id);
+    }
+    if (rest > 0) own.add_resting(order.id, order.price, rest, next_seq_++);
+    has_last_received_ = true;
+    last_received_at_ = received_at;
+  };
+  commit();
   return trades;
 }
 
 bool OrderBook::cancel(OrderId id) {
-  const auto loc_it = locations_.find(id);
-  if (loc_it == locations_.end()) {
-    return false;
-  }
-  const Location loc = loc_it->second;
-
-  const bool removed = loc.side == Side::Buy ? bids_.cancel_at(id, loc.price)
-                                             : asks_.cancel_at(id, loc.price);
-  if (removed) {
-    locations_.erase(loc_it);
-  }
-  return removed;
+  const auto it = locations_.find(id);
+  if (it == locations_.end()) return false;
+  const auto loc = it->second;
+  auto& side = loc.side == Side::Buy ? bids_ : asks_;
+  side.prepare_removals(1);
+  side.reduce(loc.price, loc.node, side.quantity(loc.node));
+  locations_.erase(it);
+  return true;
 }
 
 std::optional<Level> OrderBook::best_bid() const {
@@ -187,15 +179,7 @@ std::optional<Qty> OrderBook::remaining(OrderId id) const {
   const Location& loc = loc_it->second;
 
   const auto& side = loc.side == Side::Buy ? bids_ : asks_;
-  if (!side.level_nonempty(loc.price)) {
-    return std::nullopt;
-  }
-  for (const auto& order : side.makers_at(loc.price)) {
-    if (order.id == id) {
-      return order.qty;
-    }
-  }
-  return std::nullopt;
+  return side.quantity(loc.node);
 }
 
 std::optional<Side> OrderBook::resting_side(OrderId id) const {
@@ -236,38 +220,28 @@ std::uint64_t OrderBook::state_hash() const noexcept {
 }
 
 bool OrderBook::locations_consistent() const {
-  std::unordered_map<OrderId, Location> rebuilt;
-  rebuilt.reserve(locations_.size());
-
-  auto index_side = [&](const detail::DenseBookSide& side, Side book_side) -> bool {
+  std::size_t count = 0;
+  auto check = [&](const auto& side, Side expected) {
     bool ok = true;
-    side.for_each_level([&](Price price, const std::vector<detail::DenseBookSide::RestingOrder>& level) {
-      for (const auto& order : level) {
-        const Location loc{book_side, price};
-        if (!rebuilt.emplace(order.id, loc).second) {
+    side.for_each_price([&](Price price) {
+      Qty total = 0;
+      side.for_each_node(price, [&](auto node, const auto& maker) {
+        const auto it = locations_.find(maker.id);
+        if (it == locations_.end() || it->second.side != expected ||
+            it->second.price != price || it->second.node != node || maker.qty <= 0 ||
+            maker.qty > std::numeric_limits<Qty>::max() - total) {
           ok = false;
+          return;
         }
-      }
+        ++count;
+        total += maker.qty;
+      });
+      ok = ok && total > 0 && total == side.level_qty_at(price);
+      return ok;
     });
     return ok;
   };
-
-  if (!index_side(bids_, Side::Buy)) {
-    return false;
-  }
-  if (!index_side(asks_, Side::Sell)) {
-    return false;
-  }
-  if (rebuilt.size() != locations_.size()) {
-    return false;
-  }
-  for (const auto& [id, loc] : locations_) {
-    const auto it = rebuilt.find(id);
-    if (it == rebuilt.end() || it->second.side != loc.side || it->second.price != loc.price) {
-      return false;
-    }
-  }
-  return true;
+  return check(bids_, Side::Buy) && check(asks_, Side::Sell) && count == locations_.size();
 }
 
 }  // namespace lobcore
